@@ -41,7 +41,13 @@ class TerminalMusicPlayer {
   private currentIndex: number | null = null;
   private activeProcess: ChildProcessWithoutNullStreams | null = null;
   private paused = false;
-  private pendingStopReason: StopReason | null = null;
+  private playbackToken = 0;
+  private pendingStop:
+    | {
+        token: number;
+        reason: StopReason;
+      }
+    | null = null;
 
   constructor(private songs: Song[]) {}
 
@@ -238,15 +244,25 @@ class TerminalMusicPlayer {
     log.info(`${chalk.green("Now playing")} ${chalk.bold(song.title)}`);
     renderNowPlayingCard(song.title, false);
 
+    const token = ++this.playbackToken;
+    this.pendingStop = null;
+
     try {
-      this.pendingStopReason = null;
-      this.activeProcess = audioPlayer.play(song.filepath, (err?: Error) => {
-        const reason = this.pendingStopReason;
-        this.pendingStopReason = null;
+      const child = audioPlayer.play(song.filepath, (err?: Error) => {
+        if (token !== this.playbackToken) {
+          return;
+        }
+
+        const stopReason =
+          this.pendingStop && this.pendingStop.token === token
+            ? this.pendingStop.reason
+            : null;
+
+        this.pendingStop = null;
         this.activeProcess = null;
         this.paused = false;
 
-        if (reason) {
+        if (stopReason) {
           return;
         }
 
@@ -256,6 +272,8 @@ class TerminalMusicPlayer {
 
         this.advanceToNextSong();
       }) as ChildProcessWithoutNullStreams;
+
+      this.activeProcess = child;
     } catch (error) {
       this.activeProcess = null;
       log.error(`Failed to start playback: ${(error as Error).message}`);
@@ -267,7 +285,10 @@ class TerminalMusicPlayer {
       return;
     }
 
-    this.pendingStopReason = reason;
+    this.pendingStop = {
+      token: this.playbackToken,
+      reason,
+    };
     this.activeProcess.kill("SIGKILL");
     this.activeProcess = null;
     this.paused = false;
